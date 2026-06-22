@@ -1,0 +1,294 @@
+{% extends "base.html" %}
+{% block title %}Правила алертов{% endblock %}
+{% block content %}
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="m-0"><i class="bi bi-sliders"></i> Правила алертов</h1>
+    <div>
+        <a href="/alerts" class="btn btn-outline-light me-2">
+            <i class="bi bi-clock-history"></i> История
+        </a>
+        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#ruleModal" id="btnNew">
+            <i class="bi bi-plus-circle"></i> Новое правило
+        </button>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body p-0">
+        <table class="table table-hover m-0 align-middle">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Название</th>
+                    <th>Хост</th>
+                    <th>Сервис</th>
+                    <th>Метрика</th>
+                    <th>Условие</th>
+                    <th>Длительность</th>
+                    <th>Severity</th>
+                    <th>Состояние</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody id="rulesTbody">
+                <tr><td colspan="10" class="text-center text-muted py-4">Загрузка…</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="modal fade" id="ruleModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form id="ruleForm">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="ruleModalTitle">Новое правило</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+                </div>
+                <div class="modal-body">
+                    <input type="hidden" name="id" id="rId">
+
+                    <div class="mb-2">
+                        <label class="form-label small">Название</label>
+                        <input type="text" class="form-control" name="name" id="rName" required>
+                    </div>
+
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <label class="form-label small">Хост (пусто = все)</label>
+                            <input type="text" class="form-control" name="host_filter" id="rHost" placeholder="например, linux1-VirtualBox">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small">Сервис</label>
+                            <select class="form-select" name="service" id="rService" required>
+                                <option value="system">system</option>
+                                <option value="nginx">nginx</option>
+                                <option value="mysql">mysql</option>
+                                <option value="postgresql">postgresql</option>
+                                <option value="redis">redis</option>
+                                <option value="memcached">memcached</option>
+                                <option value="docker">docker</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="mb-2 mt-2">
+                        <label class="form-label small">Метрика</label>
+                        <input type="text" class="form-control" name="metric" id="rMetric"
+                               placeholder="например, system_cpu_percent_avg" required>
+                        <div class="form-text">
+                            Имя метрики такое же, как в API <code>/api/metrics/&lt;host&gt;/&lt;service&gt;/&lt;metric&gt;</code>.
+                        </div>
+                    </div>
+
+                    <div class="row g-2">
+                        <div class="col-4">
+                            <label class="form-label small">Сравнение</label>
+                            <select class="form-select" name="comparison" id="rComparison" required>
+                                <option value=">">&gt;</option>
+                                <option value=">=">&gt;=</option>
+                                <option value="<">&lt;</option>
+                                <option value="<=">&lt;=</option>
+                                <option value="==">==</option>
+                                <option value="!=">!=</option>
+                            </select>
+                        </div>
+                        <div class="col-4">
+                            <label class="form-label small">Порог</label>
+                            <input type="number" step="any" class="form-control" name="threshold" id="rThreshold" required>
+                        </div>
+                        <div class="col-4">
+                            <label class="form-label small">Длительность, сек</label>
+                            <input type="number" min="1" class="form-control" name="duration_seconds" id="rDuration" value="300" required>
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mt-2">
+                        <div class="col-6">
+                            <label class="form-label small">Severity</label>
+                            <select class="form-select" name="severity" id="rSeverity">
+                                <option value="info">info</option>
+                                <option value="warning" selected>warning</option>
+                                <option value="critical">critical</option>
+                            </select>
+                        </div>
+                        <div class="col-6 d-flex align-items-end">
+                            <div class="form-check form-switch ms-1">
+                                <input class="form-check-input" type="checkbox" id="rEnabled" name="enabled" checked>
+                                <label class="form-check-label" for="rEnabled">Правило включено</label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="alert alert-danger mt-3 d-none" id="ruleFormError"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+                    <button type="submit" class="btn btn-primary">Сохранить</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    const tbody = document.getElementById('rulesTbody');
+    const form = document.getElementById('ruleForm');
+    const modalEl = document.getElementById('ruleModal');
+    const modal = new bootstrap.Modal(modalEl);
+    const errBox = document.getElementById('ruleFormError');
+    const title = document.getElementById('ruleModalTitle');
+
+    function escapeHtml(s) {
+        if (s == null) return '';
+        return String(s).replace(/[&<>"']/g, c => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+    }
+
+    function severityBadge(sev) {
+        const map = { critical: 'bg-danger', warning: 'bg-warning text-dark', info: 'bg-info text-dark' };
+        const cls = map[sev] || 'bg-secondary';
+        return `<span class="badge ${cls}">${escapeHtml(sev)}</span>`;
+    }
+
+    function fmtDuration(sec) {
+        sec = Number(sec) || 0;
+        if (sec >= 3600) return (sec / 3600).toFixed(1) + ' ч';
+        if (sec >= 60) return (sec / 60).toFixed(0) + ' мин';
+        return sec + ' сек';
+    }
+
+    async function loadRules() {
+        tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">Загрузка…</td></tr>';
+        try {
+            const r = await fetch('/api/alert-rules', { cache: 'no-store' });
+            const rules = await r.json();
+            if (!Array.isArray(rules) || rules.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">Правил пока нет</td></tr>';
+                return;
+            }
+            tbody.innerHTML = rules.map(rule => `
+                <tr>
+                    <td class="text-muted">${rule.id}</td>
+                    <td><strong>${escapeHtml(rule.name)}</strong></td>
+                    <td>${rule.host_filter ? '<code>' + escapeHtml(rule.host_filter) + '</code>' : '<span class="text-muted">все</span>'}</td>
+                    <td>${escapeHtml(rule.service)}</td>
+                    <td class="small"><code>${escapeHtml(rule.metric)}</code></td>
+                    <td class="text-nowrap"><code>${escapeHtml(rule.comparison)} ${escapeHtml(rule.threshold)}</code></td>
+                    <td>${fmtDuration(rule.duration_seconds)}</td>
+                    <td>${severityBadge(rule.severity)}</td>
+                    <td>
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" data-toggle="${rule.id}" ${rule.enabled ? 'checked' : ''}>
+                        </div>
+                    </td>
+                    <td class="text-nowrap">
+                        <button class="btn btn-sm btn-outline-primary" data-edit="${rule.id}"><i class="bi bi-pencil"></i></button>
+                        <button class="btn btn-sm btn-outline-danger" data-delete="${rule.id}"><i class="bi bi-trash"></i></button>
+                    </td>
+                </tr>
+            `).join('');
+        } catch (e) {
+            tbody.innerHTML = `<tr><td colspan="10" class="text-center text-danger py-4">Ошибка: ${escapeHtml(e.message || e)}</td></tr>`;
+        }
+    }
+
+    function resetForm() {
+        form.reset();
+        document.getElementById('rId').value = '';
+        document.getElementById('rEnabled').checked = true;
+        document.getElementById('rDuration').value = 300;
+        document.getElementById('rSeverity').value = 'warning';
+        errBox.classList.add('d-none');
+        errBox.textContent = '';
+    }
+
+    function fillForm(rule) {
+        document.getElementById('rId').value = rule.id;
+        document.getElementById('rName').value = rule.name || '';
+        document.getElementById('rHost').value = rule.host_filter || '';
+        document.getElementById('rService').value = rule.service || 'system';
+        document.getElementById('rMetric').value = rule.metric || '';
+        document.getElementById('rComparison').value = rule.comparison || '>';
+        document.getElementById('rThreshold').value = rule.threshold;
+        document.getElementById('rDuration').value = rule.duration_seconds || 60;
+        document.getElementById('rSeverity').value = rule.severity || 'warning';
+        document.getElementById('rEnabled').checked = !!rule.enabled;
+    }
+
+    document.getElementById('btnNew').addEventListener('click', () => {
+        resetForm();
+        title.textContent = 'Новое правило';
+    });
+
+    tbody.addEventListener('click', async (ev) => {
+        const editBtn = ev.target.closest('[data-edit]');
+        const delBtn = ev.target.closest('[data-delete]');
+        if (editBtn) {
+            const r = await fetch('/api/alert-rules/' + editBtn.dataset.edit);
+            if (r.ok) {
+                resetForm();
+                title.textContent = 'Редактирование правила';
+                fillForm(await r.json());
+                modal.show();
+            }
+        } else if (delBtn) {
+            if (!confirm('Удалить?')) return;
+            const r = await fetch('/api/alert-rules/' + delBtn.dataset.delete, { method: 'DELETE' });
+            if (r.ok) loadRules();
+        }
+    });
+
+    tbody.addEventListener('change', async (ev) => {
+        const tgl = ev.target.closest('[data-toggle]');
+        if (!tgl) return;
+        await fetch('/api/alert-rules/' + tgl.dataset.toggle + '/toggle', { method: 'POST' });
+        loadRules();
+    });
+
+    form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        errBox.classList.add('d-none');
+        const id = document.getElementById('rId').value;
+        const payload = {
+            name: document.getElementById('rName').value.trim(),
+            host_filter: document.getElementById('rHost').value.trim() || null,
+            service: document.getElementById('rService').value,
+            metric: document.getElementById('rMetric').value.trim(),
+            comparison: document.getElementById('rComparison').value,
+            threshold: Number(document.getElementById('rThreshold').value),
+            duration_seconds: Number(document.getElementById('rDuration').value),
+            severity: document.getElementById('rSeverity').value,
+            enabled: document.getElementById('rEnabled').checked,
+        };
+        const url = id ? '/api/alert-rules/' + id : '/api/alert-rules';
+        const method = id ? 'PUT' : 'POST';
+        try {
+            const r = await fetch(url, {
+                method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (!r.ok) {
+                const d = await r.json().catch(() => ({}));
+                errBox.textContent = d.error || ('Ошибка ' + r.status);
+                errBox.classList.remove('d-none');
+                return;
+            }
+            modal.hide();
+            loadRules();
+        } catch (e) {
+            errBox.textContent = e.message || String(e);
+            errBox.classList.remove('d-none');
+        }
+    });
+
+    loadRules();
+})();
+</script>
+{% endblock %}

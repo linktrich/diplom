@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>{{ host }} - Memcached</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        .chart-container { margin-bottom: 30px; }
+        .period-selector { margin-bottom: 20px; }
+        .dynamic-table-container {
+            background: rgba(10, 20, 35, 0.7);
+            border-radius: 16px;
+            padding: 15px;
+            border: 1px solid rgba(0, 200, 255, 0.2);
+            margin-bottom: 20px;
+        }
+        .table { color: #e0e0e0; }
+        .table thead th { border-bottom: 2px solid rgba(0, 200, 255, 0.3); color: #aaf0ff; }
+        .table td { border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+        .snapshot-nav {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+        .snapshot-nav select { flex: 1; }
+        .snapshot-nav .btn { white-space: nowrap; }
+    </style>
+</head>
+<body>
+    <div class="container mt-4">
+        <h1>{{ host }} - Memcached</h1>
+
+        <div class="period-selector">
+            <label for="periodSelect">Период:</label>
+            <select id="periodSelect" class="form-select w-auto d-inline-block">
+                <option value="1">Последний час</option>
+                <option value="6">Последние 6 часов</option>
+                <option value="24">Последние 24 часа</option>
+                <option value="0">Все данные</option>
+            </select>
+            <button class="btn btn-primary btn-sm ms-2" onclick="applyPeriod()">Применить</button>
+        </div>
+
+        <div class="row">
+            <div class="col-md-6 chart-container"><canvas id="memcachedConnections"></canvas></div>
+            <div class="col-md-6 chart-container"><canvas id="memcachedCommands"></canvas></div>
+        </div>
+        <div class="row">
+            <div class="col-md-6 chart-container"><canvas id="memcachedHitRatio"></canvas></div>
+            <div class="col-md-6 chart-container"><canvas id="memcachedMemoryUsage"></canvas></div>
+        </div>
+
+        <div class="snapshot-nav">
+            <button class="btn btn-outline-info btn-sm" onclick="prevSnapshot()">◀ Пред.</button>
+            <select id="snapshotSelect" class="form-select form-select-sm" onchange="loadSelectedSnapshot()"></select>
+            <button class="btn btn-outline-info btn-sm" onclick="nextSnapshot()">След. ▶</button>
+            <span id="snapshotTimeLabel" class="text-muted small"></span>
+        </div>
+
+        <div class="row">
+            <div class="col-md-12">
+                <h4>Stats Snapshot <span class="small text-muted" id="snapshotInfo1"></span></h4>
+                <div class="dynamic-table-container">
+                    <table class="table table-sm" id="memcachedStats">
+                        <thead><tr><th>Metric</th><th>Value</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        {% with analytics_service='memcached' %}
+        {% include 'service_analytics_embed.html' %}
+        {% endwith %}
+        <a href="/server/{{ host }}" class="btn btn-primary mt-3">Назад к серверу</a>
+    </div>
+
+    <script>
+        const host = '{{ host }}';
+        const SNAPSHOT_TYPES = ['stats'];
+        const SNAPSHOT_TABLES = ['memcachedStats'];
+        const SNAPSHOT_COLUMNS = [['metric', 'value']];
+        const SNAPSHOT_INFO = ['snapshotInfo1'];
+
+        let snapshotTimestamps = [];
+        let currentSnapshotIdx = -1;
+
+        function getTimeRange(hours) {
+            const end = new Date();
+            let start = (hours === 0) ? new Date(0) : new Date(end.getTime() - hours * 3600000);
+            return { start: start.toISOString(), end: end.toISOString() };
+        }
+        function getPeriodFromUrl() {
+            const p = new URLSearchParams(window.location.search).get('period');
+            return p ? parseInt(p) : 1;
+        }
+        let currentPeriod = getPeriodFromUrl();
+        document.getElementById('periodSelect').value = currentPeriod;
+
+        async function loadChart(service, metric, canvasId, label, color) {
+            try {
+                const range = getTimeRange(currentPeriod);
+                const resp = await fetch(`/api/metrics/${host}/${service}/${metric}?start=${range.start}&end=${range.end}`);
+                const data = await resp.json();
+                const ctx = document.getElementById(canvasId);
+                if (data.length === 0) {
+                    ctx.parentNode.innerHTML = `<p class="text-muted text-center">Нет данных за период (${label})</p>`;
+                    return;
+                }
+                new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: data.map(d => new Date(d.time).toLocaleTimeString()),
+                        datasets: [{ label: label, data: data.map(d => d.metric_value), borderColor: color, fill: false }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: false }
+                });
+            } catch (e) { console.error(e); }
+        }
+
+        async function loadSnapshotTimestamps() {
+            try {
+                const range = getTimeRange(currentPeriod);
+                const allTimestamps = new Set();
+                for (const stype of SNAPSHOT_TYPES) {
+                    try {
+                        const resp = await fetch(`/api/snapshots/timeline/${host}/memcached/${stype}?start=${range.start}&end=${range.end}&limit=50`);
+                        const data = await resp.json();
+                        (data.timestamps || []).forEach(ts => allTimestamps.add(ts));
+                    } catch(e) {}
+                }
+                snapshotTimestamps = Array.from(allTimestamps).sort().reverse();
+                
+                const select = document.getElementById('snapshotSelect');
+                select.innerHTML = '';
+                
+                if (snapshotTimestamps.length === 0) {
+                    select.innerHTML = '<option>Нет снимков за период</option>';
+                    return;
+                }
+                
+                snapshotTimestamps.forEach((ts, idx) => {
+                    const opt = document.createElement('option');
+                    opt.value = idx;
+                    opt.textContent = new Date(ts).toLocaleString();
+                    select.appendChild(opt);
+                });
+                
+                currentSnapshotIdx = 0;
+                select.selectedIndex = 0;
+                loadSelectedSnapshot();
+            } catch (e) { console.error('Timeline error:', e); }
+        }
+
+        function prevSnapshot() {
+            if (currentSnapshotIdx > 0) {
+                currentSnapshotIdx--;
+                document.getElementById('snapshotSelect').selectedIndex = currentSnapshotIdx;
+                loadSelectedSnapshot();
+            }
+        }
+
+        function nextSnapshot() {
+            if (currentSnapshotIdx < snapshotTimestamps.length - 1) {
+                currentSnapshotIdx++;
+                document.getElementById('snapshotSelect').selectedIndex = currentSnapshotIdx;
+                loadSelectedSnapshot();
+            }
+        }
+
+        function loadSelectedSnapshot() {
+            const select = document.getElementById('snapshotSelect');
+            currentSnapshotIdx = parseInt(select.value);
+            
+            if (isNaN(currentSnapshotIdx) || !snapshotTimestamps[currentSnapshotIdx]) {
+                SNAPSHOT_TABLES.forEach(tid => {
+                    const tbody = document.getElementById(tid).querySelector('tbody');
+                    if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted">Нет данных</td></tr>';
+                });
+                return;
+            }
+
+            const ts = snapshotTimestamps[currentSnapshotIdx];
+            document.getElementById('snapshotTimeLabel').textContent = `📅 ${new Date(ts).toLocaleString()}`;
+            
+            SNAPSHOT_TYPES.forEach((stype, idx) => {
+                loadSingleSnapshot('memcached', stype, SNAPSHOT_TABLES[idx], SNAPSHOT_COLUMNS[idx], SNAPSHOT_INFO[idx], ts);
+            });
+        }
+
+        async function loadSingleSnapshot(service, snapshotType, tableId, columns, infoId, exactTime) {
+            try {
+                const center = new Date(exactTime);
+                const start = new Date(center.getTime() - 300000).toISOString();
+                const end = new Date(center.getTime() + 300000).toISOString();
+                const resp = await fetch(`/api/snapshots/${host}/${service}/${snapshotType}?start=${start}&end=${end}`);
+                const result = await resp.json();
+                
+                let data = null;
+                if (Array.isArray(result) && result.length > 0) {
+                    const targetTs = center.getTime();
+                    data = result.reduce((prev, curr) => {
+                        const prevDiff = Math.abs(new Date(prev.time).getTime() - targetTs);
+                        const currDiff = Math.abs(new Date(curr.time).getTime() - targetTs);
+                        return currDiff < prevDiff ? curr : prev;
+                    });
+                } else if (result && !Array.isArray(result) && !result.error) {
+                    data = result;
+                }
+                
+                const tbody = document.getElementById(tableId).querySelector('tbody');
+                tbody.innerHTML = '';
+                
+                if (!data || !data.data) {
+                    tbody.innerHTML = `<tr><td colspan="${columns.length}" class="text-center text-muted">Нет данных на ${new Date(exactTime).toLocaleString()}</td></tr>`;
+                    return;
+                }
+                
+                let items = data.data;
+                if (typeof items === 'object' && !Array.isArray(items)) {
+                    items = Object.entries(items).map(([k, v]) => {
+                        let o = {}; o[columns[0]] = k; o[columns[1]] = v; return o;
+                    });
+                }
+                items.forEach(item => {
+                    const tr = document.createElement('tr');
+                    columns.forEach(col => {
+                        const td = document.createElement('td');
+                        td.textContent = item[col] !== undefined ? item[col] : '';
+                        tr.appendChild(td);
+                    });
+                    tbody.appendChild(tr);
+                });
+
+                const infoEl = document.getElementById(infoId);
+                if (infoEl) infoEl.textContent = `(${new Date(data.time).toLocaleString()})`;
+            } catch (e) { console.error(e); }
+        }
+
+        function applyPeriod() {
+            const url = new URL(window.location);
+            url.searchParams.set('period', document.getElementById('periodSelect').value);
+            window.location.href = url.toString();
+        }
+
+        async function loadAllData() {
+            loadChart('memcached', 'memcached_curr_connections', 'memcachedConnections', 'Current Connections', '#00ff88');
+            loadChart('memcached', 'memcached_cmd_get', 'memcachedCommands', 'Get Commands', '#00ccff');
+            loadChart('memcached', 'memcached_hit_ratio', 'memcachedHitRatio', 'Hit Ratio %', '#ffcc00');
+            loadChart('memcached', 'memcached_bytes', 'memcachedMemoryUsage', 'Used Memory', '#ff4444');
+            loadSnapshotTimestamps();
+        }
+        loadAllData();
+
+        window.addEventListener('dataUpdateReceived', () => {
+            console.log("Auto-refreshing Memcached...");
+            loadAllData();
+            if (window.refreshAnalytics) window.refreshAnalytics();
+        });
+    </script>
+</body>
+</html>

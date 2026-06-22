@@ -1,0 +1,50 @@
+server_url: "http://10.17.156.61:5000"
+api_key: "default-key-123"
+check_interval: 60
+retry_count: 3
+timeout: 10
+
+checks:
+  system: true
+  nginx: true
+  mysql: true
+  postgresql: true
+  redis: true
+  memcached: true
+  docker: true
+
+system:
+  disk_threshold: 80
+
+nginx:
+  stub_status_url: "http://localhost/nginx_status"
+  access_log: "/var/log/nginx/access.log"
+  timeout: 3
+
+mysql:
+  host: "localhost"
+  port: 3306
+  user: "monitor"
+  password: "monitor_pass"
+  database: "performance_schema"
+
+postgresql:
+  host: "localhost"
+  port: 5432
+  user: "monitor"
+  password: "monitor_pass"
+  database: "postgres"
+
+redis:
+  host: "localhost"
+  port: 6379
+  db: 0
+  password: null
+
+memcached:
+  host: "localhost"
+  port: 11211
+
+docker:
+  socket: "unix://var/run/docker.sock"
+  timeout: 5

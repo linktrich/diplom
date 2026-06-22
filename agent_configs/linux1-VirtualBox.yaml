@@ -1,0 +1,25 @@
+api_key: default-key-123
+check_interval: 60
+checks:
+  docker: false
+  memcached: true
+  mysql: true
+  nginx: true
+  postgresql: false
+  redis: false
+  system: true
+memcached:
+  host: localhost
+  port: 11211
+  timeout: 5
+mysql:
+  database: performance_schema
+  host: localhost
+  password: monitor_pass
+  port: 3306
+  user: monitor
+nginx:
+  access_log: /var/log/nginx/access.log
+  stub_status_url: http://127.0.0.1/nginx_status
+  timeout: 3
+server_url: http://192.168.0.101:5000

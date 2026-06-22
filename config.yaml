@@ -1,0 +1,30 @@
+server:
+  host: "0.0.0.0"
+  port: 5000
+  debug: true
+
+  api_keys:
+    - "default-key-123"
+    - "agent-secret-key-456"
+
+  storage:
+    data_file: "audit_data.json"
+    max_records: 1000
+    backup_count: 5
+
+  security:
+    require_api_key: true
+    max_requests_per_minute: 60
+
+  notifications:
+    enabled: false
+    telegram:
+      bot_token: "YOUR_BOT_TOKEN"
+      chat_id: "YOUR_CHAT_ID"
+
+alerts:
+  evaluation_interval_seconds: 60
+
+hosts_mapping:
+  linux1-VirtualBox: "192.168.0.102"
+  lim-VirtualBox: "192.168.0.103"

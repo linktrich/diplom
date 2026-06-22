@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Security Audit Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        .server-status { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
+        .status-online { background-color: #2ecc71; box-shadow: 0 0 4px #2ecc71; }
+        .status-offline { background-color: #e74c3c; box-shadow: 0 0 4px #e74c3c; }
+        .card-title { display: flex; align-items: center; justify-content: space-between; }
+        .health-score-badge { display: inline-flex; align-items: center; background: rgba(0,0,0,0.5); border-radius: 40px; padding: 2px 10px; font-size: 0.8rem; font-weight: bold; gap: 6px; }
+        .health-score-value { font-family: monospace; font-size: 1rem; }
+        .health-score-ok { color: #2ecc71; }
+        .health-score-warning { color: #f39c12; }
+        .health-score-critical { color: #e74c3c; }
+        .service-grid { display: flex; flex-wrap: wrap; gap: 10px; margin: 15px 0; }
+        .service-tile { flex: 1 1 220px; background: rgba(0,0,0,0.3); border-radius: 16px; padding: 8px; transition: transform 0.1s; border: 1px solid rgba(0,200,255,0.2); }
+        .service-tile:hover { background: rgba(0,200,255,0.15); transform: translateY(-2px); }
+        .service-tile-header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 0.8rem; font-weight: bold; color: #88ddff; }
+        .metric-row { margin-bottom: 8px; }
+        .metric-sparkline canvas { width: 100%; height: 35px; background: rgba(0,0,0,0.2); border-radius: 6px; }
+        .metric-values { display: flex; justify-content: space-between; font-size: 0.65rem; font-family: monospace; margin-top: 2px; color: #ccc; }
+        .metric-label { font-size: 0.6rem; color: #aaa; }
+        .docker-table { width: 100%; font-size: 0.65rem; border-collapse: collapse; margin-top: 4px; }
+        .docker-table td { padding: 2px 0; border-bottom: 1px solid #333; }
+        .docker-table tr:last-child td { border-bottom: none; }
+        .incidents-list { margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 8px; }
+        .incident-item { font-size: 0.7rem; padding: 4px 0; display: flex; gap: 8px; }
+        .incident-time { color: #888; width: 65px; flex-shrink: 0; }
+        .incident-message { color: #ddd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .last-seen { font-size: 0.7rem; color: #888; margin-top: 8px; }
+    </style>
+</head>
+<body>
+    <div class="container mt-4">
+        <div class="d-flex justify-content-end mb-4">
+            <div>
+                <a href="/download/agent" class="btn btn-sm btn-outline-primary me-2"><i class="fas fa-box-archive"></i> Агент</a>
+                <a href="/download/stress" class="btn btn-sm btn-outline-secondary"><i class="fas fa-gauge-high"></i> Стресс-тест</a>
+            </div>
+        </div>
+        <h2 class="text-center mb-3">Активные серверы</h2>
+        <div class="row" id="servers"></div>
+    </div>
+
+    <script>
+        async function updateTumblers() {
+            try {
+                const resp = await fetch('/api/hosts/status');
+                const statuses = await resp.json();
+                for (const host in statuses) {
+                    const isOnline = statuses[host];
+                    const safeHost = host.replace(/[^a-zA-Z0-9-_]/g, '_');
+                    const dot = document.getElementById(`status-${safeHost}`);
+                    if (dot) dot.className = `server-status ${isOnline ? 'status-online' : 'status-offline'}`;
+                }
+            } catch (err) { console.warn(err); }
+        }
+
+        async function fetchServiceHealth(host) {
+            try {
+                const resp = await fetch(`/api/service_health/${host}`);
+                if (!resp.ok) throw new Error();
+                return await resp.json();
+            } catch { return null; }
+        }
+
+        async function fetchMultiHistory(host, service) {
+            try {
+                const resp = await fetch(`/api/service_multi_history/${host}/${service}`);
+                if (!resp.ok) throw new Error();
+                return await resp.json();
+            } catch { return {}; }
+        }
+
+        async function fetchIncidents(host, limit=3) {
+            try {
+                const resp = await fetch(`/api/alerts?host=${host}&state=firing&limit=${limit}`);
+                if (!resp.ok) throw new Error();
+                return await resp.json();
+            } catch { return []; }
+        }
+
+        async function fetchActiveServices(host) {
+            try {
+                const resp = await fetch(`/api/active_services/${host}`);
+                if (!resp.ok) throw new Error();
+                return await resp.json();
+            } catch { return ['system']; }
+        }
+
+        async function fetchDockerSnapshot(host) {
+            try {
+                const resp = await fetch(`/api/docker_snapshot/${host}`);
+                if (!resp.ok) throw new Error();
+                return await resp.json();
+            } catch { return { containers: [], images: [] }; }
+        }
+
+        function drawSparkline(canvas, values, color='#00e0ff') {
+            if (!canvas) return;
+            const w = canvas.clientWidth, h = 35;
+            canvas.width = w; canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, w, h);
+            if (!values || values.length < 2) {
+                ctx.font = "7px Arial";
+                ctx.fillStyle = "#888";
+                ctx.fillText("нет данных", 5, 18);
+                return;
+            }
+            const maxVal = Math.max(...values, 0.1);
+            const minVal = Math.min(...values, 0);
+            const range = maxVal - minVal || 1;
+            const step = w / (values.length - 1);
+            ctx.beginPath();
+            ctx.moveTo(0, h - ((values[0] - minVal) / range) * h);
+            for (let i = 1; i < values.length; i++) {
+                const x = i * step;
+                const y = h - ((values[i] - minVal) / range) * h;
+                ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+            ctx.lineTo(w, h);
+            ctx.lineTo(0, h);
+            ctx.fillStyle = `${color}20`;
+            ctx.fill();
+        }
+
+        function formatNumber(value) {
+            if (value === null || value === undefined || value === '—') return '—';
+            let num = parseFloat(value);
+            if (isNaN(num)) return value;
+            const absNum = Math.abs(num);
+            if (absNum >= 1e9) return (num / 1e9).toFixed(1) + 'G';
+            if (absNum >= 1e6) return (num / 1e6).toFixed(1) + 'M';
+            if (absNum >= 1e3) return (num / 1e3).toFixed(1) + 'K';
+            if (Number.isInteger(num)) return num.toString();
+            return num.toFixed(1);
+        }
+
+        const serviceMetricsMap = {
+            system: ['system_cpu_percent_avg', 'system_memory_percent', 'system_swap_percent', 'system_network_bytes_sent', 'system_network_bytes_recv', 'system_disk_read_bytes', 'system_disk_write_bytes'],
+            nginx: ['nginx_requests_per_sec', 'nginx_errors_5xx_total', 'nginx_active_connections'],
+            mysql: ['mysql_active_connections', 'mysql_queries_total', 'mysql_slow_queries_total'],
+            postgresql: ['postgresql_active_connections', 'postgresql_total_transactions', 'postgresql_dead_tuples'],
+            redis: ['redis_connected_clients', 'redis_total_commands_processed', 'redis_hit_ratio'],
+            memcached: ['memcached_curr_connections', 'memcached_cmd_get', 'memcached_hit_ratio'],
+            docker: []
+        };
+
+        const metricLabels = {
+            system_cpu_percent_avg: 'CPU %',
+            system_memory_percent: 'RAM %',
+            system_swap_percent: 'SWAP %',
+            system_network_bytes_sent: 'Net Sent',
+            system_network_bytes_recv: 'Net Recv',
+            system_disk_read_bytes: 'Disk Read',
+            system_disk_write_bytes: 'Disk Write',
+            nginx_requests_per_sec: 'RPS',
+            nginx_errors_5xx_total: '5xx err',
+            nginx_active_connections: 'Active conn',
+            mysql_active_connections: 'Conn',
+            mysql_queries_total: 'Queries/s',
+            mysql_slow_queries_total: 'Slow queries',
+            postgresql_active_connections: 'Conn',
+            postgresql_total_transactions: 'Tx/s',
+            postgresql_dead_tuples: 'Dead tuples',
+            redis_connected_clients: 'Clients',
+            redis_total_commands_processed: 'Cmd/s',
+            redis_hit_ratio: 'Hit %',
+            memcached_curr_connections: 'Conn',
+            memcached_cmd_get: 'Get/s',
+            memcached_hit_ratio: 'Hit %'
+        };
+
+        async function createServiceTile(host, safeHost, service, healthInfo) {
+            if (service === 'docker') {
+                return createDockerTile(host, safeHost, service, healthInfo);
+            }
+            const historyData = await fetchMultiHistory(host, service);
+            const allowed = serviceMetricsMap[service] || [];
+            const tile = document.createElement('div');
+            tile.className = 'service-tile';
+            const iconMap = {
+                system: 'fas fa-microchip', nginx: 'fab fa-nginx', mysql: 'fas fa-database',
+                postgresql: 'fas fa-database', redis: 'fas fa-bolt', memcached: 'fas fa-cubes'
+            };
+            tile.innerHTML = `
+                <div class="service-tile-header">
+                    <i class="${iconMap[service] || 'fas fa-cog'}"></i>
+                    <span>${service}</span>
+                </div>
+                <div id="metrics-${safeHost}-${service}" class="metrics-container"></div>
+            `;
+            const container = tile.querySelector('.metrics-container');
+            let hasAnyData = false;
+            for (const metric of allowed) {
+                const series = historyData[metric] || [];
+                const values = series.map(p => p.value);
+                const lastValueRaw = values.length ? values[values.length-1] : (healthInfo?.details?.[metric] !== undefined ? healthInfo.details[metric] : null);
+                if (lastValueRaw === null && allowed.length === 1) {
+                    const formattedValue = '—';
+                    const canvasId = `canvas-${safeHost}-${service}-${metric.replace(/[^a-zA-Z0-9]/g, '_')}`;
+                    const metricDiv = document.createElement('div');
+                    metricDiv.className = 'metric-row';
+                    metricDiv.innerHTML = `
+                        <div class="metric-sparkline">
+                            <canvas id="${canvasId}" style="width:100%; height:35px;"></canvas>
+                        </div>
+                        <div class="metric-values">
+                            <span class="metric-label">${metricLabels[metric] || metric}</span>
+                            <span>${formattedValue}</span>
+                        </div>
+                    `;
+                    container.appendChild(metricDiv);
+                    drawSparkline(document.getElementById(canvasId), values);
+                    hasAnyData = true;
+                    continue;
+                }
+                if (lastValueRaw === null) continue;
+                const formattedValue = formatNumber(lastValueRaw);
+                const canvasId = `canvas-${safeHost}-${service}-${metric.replace(/[^a-zA-Z0-9]/g, '_')}`;
+                const metricDiv = document.createElement('div');
+                metricDiv.className = 'metric-row';
+                metricDiv.innerHTML = `
+                    <div class="metric-sparkline">
+                        <canvas id="${canvasId}" style="width:100%; height:35px;"></canvas>
+                    </div>
+                    <div class="metric-values">
+                        <span class="metric-label">${metricLabels[metric] || metric}</span>
+                        <span>${formattedValue}</span>
+                    </div>
+                `;
+                container.appendChild(metricDiv);
+                const canvas = document.getElementById(canvasId);
+                if (canvas) drawSparkline(canvas, values);
+                else setTimeout(() => { const c = document.getElementById(canvasId); if(c) drawSparkline(c, values); }, 50);
+                hasAnyData = true;
+            }
+            if (!hasAnyData) {
+                container.innerHTML = '<div class="text-muted small" style="text-align:center;">Нет данных</div>';
+            }
+            return tile;
+        }
+
+        async function createDockerTile(host, safeHost, service, healthInfo) {
+            const snapshot = await fetchDockerSnapshot(host);
+            const tile = document.createElement('div');
+            tile.className = 'service-tile';
+            const iconMap = { docker: 'fab fa-docker' };
+            tile.innerHTML = `
+                <div class="service-tile-header">
+                    <i class="${iconMap[service]}"></i>
+                    <span>${service}</span>
+                </div>
+                <div id="docker-${safeHost}" class="docker-container"></div>
+            `;
+            const container = tile.querySelector('.docker-container');
+            const containers = snapshot.containers || [];
+            if (containers.length === 0) {
+                container.innerHTML = '<div class="text-muted small" style="text-align:center;">Нет контейнеров</div>';
+                return tile;
+            }
+            const runningCount = containers.filter(c => c.status === 'running').length;
+            const totalCount = containers.length;
+            let tableHtml = `
+                <div class="metric-values" style="justify-content: space-between;">
+                    <span class="metric-label">Контейнеры</span>
+                    <span>${runningCount} / ${totalCount}</span>
+                </div>
+                <table class="docker-table">
+            `;
+            const topContainers = containers.slice(0, 5);
+            for (const c of topContainers) {
+                const statusIcon = c.status === 'running' ? '🟢' : '⚫';
+                const statusText = c.status === 'running' ? 'запущен' : (c.status || 'остановлен');
+                tableHtml += `<tr><td style="padding-left:0;">${statusIcon} ${c.name}</td><td style="text-align:right;">${statusText}</td></tr>`;
+            }
+            if (containers.length > 5) tableHtml += `<tr><td colspan="2" class="text-muted">и ещё ${containers.length-5}...</td></tr>`;
+            tableHtml += `</table>`;
+            container.innerHTML = tableHtml;
+            return tile;
+        }
+
+        function computeHealthScore(healthData) {
+            if (!healthData) return { score: 0, status: 'offline' };
+            let totalWeight = 0, weightedScore = 0;
+            const weights = { system: 0.35, nginx: 0.15, mysql: 0.15, postgresql: 0.15, redis: 0.1, memcached: 0.05, docker: 0.05 };
+            for (const [service, info] of Object.entries(healthData)) {
+                const weight = weights[service] || 0.05;
+                let serviceScore = 100;
+                if (info.status === 'critical') serviceScore = 30;
+                else if (info.status === 'warning') serviceScore = 65;
+                else if (info.status === 'offline') serviceScore = 0;
+                else if (info.status === 'ok') serviceScore = 100;
+                else serviceScore = 50;
+                totalWeight += weight;
+                weightedScore += serviceScore * weight;
+            }
+            const finalScore = totalWeight > 0 ? Math.round(weightedScore / totalWeight) : 0;
+            let statusClass = 'health-score-critical';
+            if (finalScore >= 80) statusClass = 'health-score-ok';
+            else if (finalScore >= 50) statusClass = 'health-score-warning';
+            return { score: finalScore, statusClass };
+        }
+
+        async function renderServer(host, safeHost, lastSeen) {
+            const cardBody = document.getElementById(`card-body-${safeHost}`);
+            if (!cardBody) return;
+            const healthData = await fetchServiceHealth(host);
+            const incidents = await fetchIncidents(host);
+            const activeServices = await fetchActiveServices(host);
+            const healthScore = computeHealthScore(healthData);
+            const healthSpan = document.getElementById(`health-score-${safeHost}`);
+            if (healthSpan) {
+                healthSpan.innerHTML = `<i class="fas fa-heartbeat"></i> ${healthScore.score}%`;
+                healthSpan.className = `health-score-value ${healthScore.statusClass}`;
+            }
+            const tilesContainer = document.getElementById(`tiles-${safeHost}`);
+            tilesContainer.innerHTML = '';
+            for (const service of activeServices) {
+                const info = healthData ? healthData[service] : null;
+                const tile = await createServiceTile(host, safeHost, service, info);
+                tilesContainer.appendChild(tile);
+            }
+            const incidentsDiv = document.getElementById(`incidents-${safeHost}`);
+            if (incidentsDiv) {
+                if (incidents.length === 0) {
+                    incidentsDiv.innerHTML = '<div class="incident-item"><span class="incident-time">—</span><span class="incident-message">Нет активных инцидентов</span></div>';
+                } else {
+                    incidentsDiv.innerHTML = incidents.map(inc => `
+                        <div class="incident-item">
+                            <span class="incident-time">${new Date(inc.time).toLocaleTimeString()}</span>
+                            <span class="incident-message" title="${inc.message}">${inc.message.substring(0, 60)}</span>
+                        </div>
+                    `).join('');
+                }
+            }
+        }
+
+        async function loadServers() {
+            try {
+                const resp = await fetch('/api/servers');
+                const data = await resp.json();
+                const container = document.getElementById('servers');
+                container.innerHTML = '';
+                for (const host in data.servers) {
+                    const safeHost = host.replace(/[^a-zA-Z0-9-_]/g, '_');
+                    const lastSeen = data.servers[host].last_seen;
+                    const card = document.createElement('div');
+                    card.className = 'col-12 mb-4';
+                    card.innerHTML = `
+                        <div class="card">
+                            <div class="card-body" id="card-body-${safeHost}">
+                                <div class="card-title">
+                                    <div>
+                                        <span class="server-status status-offline" id="status-${safeHost}"></span>
+                                        <strong>${host}</strong>
+                                    </div>
+                                    <div class="d-flex gap-2 align-items-center">
+                                        <div class="health-score-badge">
+                                            <i class="fas fa-heartbeat"></i>
+                                            <span id="health-score-${safeHost}" class="health-score-value">—</span>
+                                        </div>
+                                        <a href="/server/${host}" class="btn btn-sm btn-primary">Детали</a>
+                                    </div>
+                                </div>
+                                <div class="service-grid" id="tiles-${safeHost}">
+                                    <div class="text-muted small">Загрузка...</div>
+                                </div>
+                                <div class="incidents-list" id="incidents-${safeHost}">
+                                    <div class="incident-item">Загрузка инцидентов...</div>
+                                </div>
+                                <div class="last-seen">Last seen: ${lastSeen}</div>
+                            </div>
+                        </div>
+                    `;
+                    container.appendChild(card);
+                    renderServer(host, safeHost, lastSeen);
+                }
+                await updateTumblers();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        loadServers();
+        setInterval(loadServers, 30000);
+        setInterval(updateTumblers, 2000);
+    </script>
+</body>
+</html>

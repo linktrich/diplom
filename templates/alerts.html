@@ -1,0 +1,195 @@
+{% extends "base.html" %}
+{% block title %}Алерты — история{% endblock %}
+{% block content %}
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="m-0"><i class="bi bi-bell"></i> Алерты</h1>
+    <a href="/alerts/rules" class="btn btn-primary">
+        <i class="bi bi-sliders"></i> Правила
+    </a>
+</div>
+
+<div class="period-selector">
+    <form id="filtersForm" class="row g-2 align-items-end">
+        <div class="col-md-2">
+            <label class="form-label small mb-1">Хост</label>
+            <input type="text" class="form-control form-control-sm" name="host" id="fHost" placeholder="любой">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small mb-1">Сервис</label>
+            <select class="form-select form-select-sm" name="service" id="fService">
+                <option value="">любой</option>
+                <option value="system">system</option>
+                <option value="nginx">nginx</option>
+                <option value="mysql">mysql</option>
+                <option value="postgresql">postgresql</option>
+                <option value="redis">redis</option>
+                <option value="memcached">memcached</option>
+                <option value="docker">docker</option>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small mb-1">Состояние</label>
+            <select class="form-select form-select-sm" name="state" id="fState">
+                <option value="">любое</option>
+                <option value="firing">firing</option>
+                <option value="acknowledged">acknowledged</option>
+                <option value="resolved">resolved</option>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small mb-1">Severity</label>
+            <select class="form-select form-select-sm" name="severity" id="fSeverity">
+                <option value="">любая</option>
+                <option value="info">info</option>
+                <option value="warning">warning</option>
+                <option value="critical">critical</option>
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small mb-1">Источник</label>
+            <select class="form-select form-select-sm" name="source" id="fSource">
+                <option value="">любой</option>
+                <option value="rule">rule</option>
+                <option value="anomaly">anomaly</option>
+            </select>
+        </div>
+        <div class="col-md-2 d-flex gap-2">
+            <button type="submit" class="btn btn-sm btn-primary flex-fill">Применить</button>
+            <button type="button" id="btnReset" class="btn btn-sm btn-outline-secondary">Сброс</button>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <div class="card-body p-0">
+        <table class="table table-hover m-0 align-middle">
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Хост</th>
+                    <th>Сервис</th>
+                    <th>Метрика</th>
+                    <th>Значение</th>
+                    <th>Severity</th>
+                    <th>Состояние</th>
+                    <th>Источник</th>
+                    <th>Сообщение</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody id="alertsTbody">
+                <tr><td colspan="10" class="text-center text-muted py-4">Загрузка…</td></tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    const tbody = document.getElementById('alertsTbody');
+    const form = document.getElementById('filtersForm');
+    const btnReset = document.getElementById('btnReset');
+
+    function escapeHtml(s) {
+        if (s == null) return '';
+        return String(s).replace(/[&<>"']/g, c => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+    }
+
+    function severityBadge(sev) {
+        const map = { critical: 'bg-danger', warning: 'bg-warning text-dark', info: 'bg-info text-dark' };
+        const cls = map[sev] || 'bg-secondary';
+        return `<span class="badge ${cls}">${escapeHtml(sev || '—')}</span>`;
+    }
+
+    function stateBadge(state) {
+        const map = { firing: 'bg-danger', acknowledged: 'bg-warning text-dark', resolved: 'bg-success' };
+        const cls = map[state] || 'bg-secondary';
+        return `<span class="badge ${cls}">${escapeHtml(state || '—')}</span>`;
+    }
+
+    function sourceBadge(source) {
+        const cls = source === 'rule' ? 'bg-primary' : 'bg-secondary';
+        return `<span class="badge ${cls}">${escapeHtml(source || '—')}</span>`;
+    }
+
+    function fmtValue(v) {
+        if (v == null) return '';
+        const n = Number(v);
+        if (!isFinite(n)) return escapeHtml(v);
+        return n.toFixed(2);
+    }
+
+    function fmtTime(t) {
+        if (!t) return '';
+        return escapeHtml(t).replace('T', ' ').slice(0, 19);
+    }
+
+    function buildQuery() {
+        const params = new URLSearchParams();
+        const fields = ['host', 'service', 'state', 'severity', 'source'];
+        for (const f of fields) {
+            const v = (form.elements[f].value || '').trim();
+            if (v) params.set(f, v);
+        }
+        params.set('limit', '200');
+        return params.toString();
+    }
+
+    async function load() {
+        tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">Загрузка…</td></tr>';
+        try {
+            const r = await fetch('/api/alerts?' + buildQuery(), { cache: 'no-store' });
+            const data = await r.json();
+            if (!Array.isArray(data) || data.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">Алертов не найдено</td></tr>';
+                return;
+            }
+            tbody.innerHTML = data.map(a => `
+                <tr>
+                    <td class="text-nowrap small">${fmtTime(a.time)}</td>
+                    <td><code>${escapeHtml(a.host)}</code></td>
+                    <td>${escapeHtml(a.service || '')}</td>
+                    <td class="small text-muted">${escapeHtml(a.metric || '')}</td>
+                    <td class="text-nowrap">${fmtValue(a.metric_value)}${a.threshold != null ? ' / ' + fmtValue(a.threshold) : ''}</td>
+                    <td>${severityBadge(a.severity || a.level)}</td>
+                    <td>${stateBadge(a.state || 'firing')}</td>
+                    <td>${sourceBadge(a.source)}</td>
+                    <td class="small">${escapeHtml(a.message || '')}</td>
+                    <td class="text-nowrap">
+                        ${a.state === 'firing'
+                            ? `<button class="btn btn-sm btn-outline-warning" data-ack="${a.id}"><i class="bi bi-check2"></i> Ack</button>`
+                            : ''}
+                    </td>
+                </tr>
+            `).join('');
+        } catch (e) {
+            tbody.innerHTML = `<tr><td colspan="10" class="text-center text-danger py-4">Ошибка загрузки: ${escapeHtml(e.message || e)}</td></tr>`;
+        }
+    }
+
+    tbody.addEventListener('click', async (ev) => {
+        const btn = ev.target.closest('[data-ack]');
+        if (!btn) return;
+        btn.disabled = true;
+        try {
+            const r = await fetch(`/api/alerts/${btn.dataset.ack}/ack`, { method: 'POST' });
+            if (r.ok) load();
+            else btn.disabled = false;
+        } catch (e) {
+            btn.disabled = false;
+        }
+    });
+
+    form.addEventListener('submit', (ev) => { ev.preventDefault(); load(); });
+    btnReset.addEventListener('click', () => { form.reset(); load(); });
+
+    load();
+    setInterval(load, 30000);
+})();
+</script>
+{% endblock %}

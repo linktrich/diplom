@@ -1,0 +1,32 @@
+http:
+  enabled: true
+  urls:
+    - "http://127.0.0.1/"
+    - "http://127.0.0.1/nginx_status"
+  workers_per_url: 4
+  requests_per_second_per_worker: 20   
+
+redis:
+  enabled: false
+  host: "127.0.0.1"
+  port: 6379
+  db: 0
+  password: null
+  workers: 2
+  ops_per_worker_per_sec: 500
+
+memcached:
+  enabled: false
+  host: "127.0.0.1"
+  port: 11211
+  workers: 2
+  ops_per_worker_per_sec: 300
+
+system:
+  cpu_processes: 2          
+  memory_mb: 256            
+  disk_workers: 1           
+  disk_mb_per_round: 16     
+
+duration_seconds: 300
+warmup_seconds: 5

@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}
+{% if host %}Редактирование конфигурации {{ host }}{% else %}Новая конфигурация агента{% endif %}
+{% endblock %}
+{% block content %}
+<div class="container mt-4">
+    <h2>{% if host %}Редактирование конфигурации для хоста <code>{{ host }}</code>{% else %}Новая конфигурация агента{% endif %}</h2>
+    <form method="POST">
+        {% if not host %}
+        <div class="row mb-3">
+            <div class="col-md-6">
+                <label class="form-label">Hostname (точное имя хоста на Linux-сервере)</label>
+                <input type="text" name="hostname" class="form-control" required>
+                <div class="form-text">Должно совпадать с выводом команды <code>hostname</code> на Linux.</div>
+            </div>
+        </div>
+        {% endif %}
+        <div class="row mb-3">
+            <div class="col-md-6">
+                <label class="form-label">URL сервера (server_url)</label>
+                <input type="text" name="server_url" class="form-control" value="{{ config.get('server_url', 'http://localhost:5000') }}">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">API ключ</label>
+                <input type="text" name="api_key" class="form-control" value="{{ config.get('api_key', 'default-key-123') }}">
+            </div>
+        </div>
+        <div class="row mb-3">
+            <div class="col-md-6">
+                <label class="form-label">Интервал проверки (сек)</label>
+                <input type="number" name="check_interval" class="form-control" value="{{ config.get('check_interval', 60) }}">
+            </div>
+        </div>
+        <h4>Включить сбор метрик для сервисов:</h4>
+        <div class="row mb-3">
+            <div class="col-md-2"><div class="form-check"><input class="form-check-input" type="checkbox" name="system" id="system" {% if config.get('checks', {}).get('system', true) %}checked{% endif %}><label class="form-check-label">System</label></div></div>
+            <div class="col-md-2"><div class="form-check"><input class="form-check-input" type="checkbox" name="nginx" id="nginx" {% if config.get('checks', {}).get('nginx', false) %}checked{% endif %}><label class="form-check-label">Nginx</label></div></div>
+            <div class="col-md-2"><div class="form-check"><input class="form-check-input" type="checkbox" name="mysql" id="mysql" {% if config.get('checks', {}).get('mysql', false) %}checked{% endif %}><label class="form-check-label">MySQL</label></div></div>
+            <div class="col-md-2"><div class="form-check"><input class="form-check-input" type="checkbox" name="postgresql" id="postgresql" {% if config.get('checks', {}).get('postgresql', false) %}checked{% endif %}><label class="form-check-label">PostgreSQL</label></div></div>
+            <div class="col-md-2"><div class="form-check"><input class="form-check-input" type="checkbox" name="redis" id="redis" {% if config.get('checks', {}).get('redis', false) %}checked{% endif %}><label class="form-check-label">Redis</label></div></div>
+            <div class="col-md-2"><div class="form-check"><input class="form-check-input" type="checkbox" name="memcached" id="memcached" {% if config.get('checks', {}).get('memcached', false) %}checked{% endif %}><label class="form-check-label">Memcached</label></div></div>
+            <div class="col-md-2 mt-2"><div class="form-check"><input class="form-check-input" type="checkbox" name="docker" id="docker" {% if config.get('checks', {}).get('docker', false) %}checked{% endif %}><label class="form-check-label">Docker</label></div></div>
+        </div>
+
+        <div class="card mt-3" id="mysqlCard">
+            <div class="card-header">MySQL</div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-3"><label>Хост</label><input type="text" name="mysql_host" class="form-control" value="{{ config.get('mysql', {}).get('host', 'localhost') }}"></div>
+                    <div class="col-md-2"><label>Порт</label><input type="number" name="mysql_port" class="form-control" value="{{ config.get('mysql', {}).get('port', 3306) }}"></div>
+                    <div class="col-md-3"><label>Пользователь</label><input type="text" name="mysql_user" class="form-control" value="{{ config.get('mysql', {}).get('user', '') }}"></div>
+                    <div class="col-md-4"><label>Пароль</label><input type="password" name="mysql_password" class="form-control" value="{{ config.get('mysql', {}).get('password', '') }}"></div>
+                    <div class="col-md-3"><label>База данных</label><input type="text" name="mysql_database" class="form-control" value="{{ config.get('mysql', {}).get('database', 'performance_schema') }}"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card mt-3" id="postgresqlCard">
+            <div class="card-header">PostgreSQL</div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-3"><label>Хост</label><input type="text" name="postgresql_host" class="form-control" value="{{ config.get('postgresql', {}).get('host', 'localhost') }}"></div>
+                    <div class="col-md-2"><label>Порт</label><input type="number" name="postgresql_port" class="form-control" value="{{ config.get('postgresql', {}).get('port', 5432) }}"></div>
+                    <div class="col-md-3"><label>Пользователь</label><input type="text" name="postgresql_user" class="form-control" value="{{ config.get('postgresql', {}).get('user', '') }}"></div>
+                    <div class="col-md-4"><label>Пароль</label><input type="password" name="postgresql_password" class="form-control" value="{{ config.get('postgresql', {}).get('password', '') }}"></div>
+                    <div class="col-md-3"><label>База данных</label><input type="text" name="postgresql_database" class="form-control" value="{{ config.get('postgresql', {}).get('database', 'postgres') }}"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card mt-3" id="redisCard">
+            <div class="card-header">Redis</div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-3"><label>Хост</label><input type="text" name="redis_host" class="form-control" value="{{ config.get('redis', {}).get('host', 'localhost') }}"></div>
+                    <div class="col-md-2"><label>Порт</label><input type="number" name="redis_port" class="form-control" value="{{ config.get('redis', {}).get('port', 6379) }}"></div>
+                    <div class="col-md-3"><label>Пароль</label><input type="password" name="redis_password" class="form-control" value="{{ config.get('redis', {}).get('password', '') }}"></div>
+                    <div class="col-md-2"><label>DB</label><input type="number" name="redis_db" class="form-control" value="{{ config.get('redis', {}).get('db', 0) }}"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card mt-3" id="memcachedCard">
+            <div class="card-header">Memcached</div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-3"><label>Хост</label><input type="text" name="memcached_host" class="form-control" value="{{ config.get('memcached', {}).get('host', 'localhost') }}"></div>
+                    <div class="col-md-2"><label>Порт</label><input type="number" name="memcached_port" class="form-control" value="{{ config.get('memcached', {}).get('port', 11211) }}"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card mt-3" id="nginxCard">
+            <div class="card-header">Nginx</div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-6"><label>Stub status URL</label><input type="text" name="nginx_stub_status_url" class="form-control" value="{{ config.get('nginx', {}).get('stub_status_url', 'http://localhost/nginx_status') }}"></div>
+                    <div class="col-md-6"><label>Access log путь</label><input type="text" name="nginx_access_log" class="form-control" value="{{ config.get('nginx', {}).get('access_log', '/var/log/nginx/access.log') }}"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card mt-3" id="dockerCard">
+            <div class="card-header">Docker</div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-6"><label>Сокет</label><input type="text" name="docker_socket" class="form-control" value="{{ config.get('docker', {}).get('socket', 'unix://var/run/docker.sock') }}"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="mt-4">
+            <button type="submit" class="btn btn-primary">Сохранить</button>
+            <a href="/admin/agent-configs" class="btn btn-secondary">Отмена</a>
+        </div>
+    </form>
+</div>
+
+<script>
+    const services = ['mysql', 'postgresql', 'redis', 'memcached', 'nginx', 'docker'];
+    services.forEach(svc => {
+        const chk = document.getElementById(svc);
+        const card = document.getElementById(svc + 'Card');
+        if (chk && card) {
+            const updateDisplay = () => { card.style.display = chk.checked ? 'block' : 'none'; };
+            chk.addEventListener('change', updateDisplay);
+            updateDisplay();
+        }
+    });
+</script>
+{% endblock %}

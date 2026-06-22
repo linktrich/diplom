@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Управление конфигурациями агентов{% endblock %}
+{% block content %}
+
+<div class="container mt-4">
+    <h2>Управление конфигурациями агентов</h2>
+    <p class="text-muted">создание или редактирование конфигурации для каждого Linux-сервера.</p>
+    <div class="mb-3">
+        <a href="/admin/agent-configs/new/edit" class="btn btn-success">➕ Добавить хост</a>
+    </div>
+    <table class="table table-bordered table-hover">
+        <thead>
+            <tr><th>Хост (hostname)</th><th>Обновлено</th><th>Действия</th></tr>
+        </thead>
+        <tbody>
+            {% for cfg in configs %}
+            <tr>
+                <td><code>{{ cfg.host }}</code></td>
+                <td>{{ cfg.updated_at }}</td>
+                <td>
+                    <a href="/admin/agent-configs/{{ cfg.host }}/edit" class="btn btn-sm btn-primary">Редактировать</a>
+                    <button class="btn btn-sm btn-danger" onclick="deleteConfig('{{ cfg.host }}')">Удалить</button>
+                </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="3" class="text-center">Нет сохранённых конфигураций</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+<script>
+function deleteConfig(host) {
+    if (confirm(`Удалить конфигурацию для хоста ${host}?`)) {
+        fetch('/api/admin/agent-configs/' + host, {method: 'DELETE'})
+            .then(() => location.reload());
+    }
+}
+</script>
+{% endblock %}

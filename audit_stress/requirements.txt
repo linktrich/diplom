@@ -1,0 +1,5 @@
+# Совместимо с окружением агента (optional — см. README)
+requests>=2.28.0
+PyYAML>=6.0
+redis>=4.0.0
+pymemcache>=4.0.0

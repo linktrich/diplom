@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>{{ host }} - MySQL</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        .chart-container { margin-bottom: 30px; }
+        .period-selector { margin-bottom: 20px; }
+        .dynamic-table-container {
+            background: rgba(10, 20, 35, 0.7);
+            border-radius: 16px;
+            padding: 15px;
+            border: 1px solid rgba(0, 200, 255, 0.2);
+            margin-bottom: 20px;
+        }
+        .table { color: #e0e0e0; }
+        .table thead th { border-bottom: 2px solid rgba(0, 200, 255, 0.3); color: #aaf0ff; }
+        .table td { border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+        .snapshot-nav {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+        .snapshot-nav select { flex: 1; }
+        .snapshot-nav .btn { white-space: nowrap; }
+    </style>
+</head>
+<body>
+    <div class="container mt-4">
+        <h1>{{ host }} - MySQL</h1>
+
+        <div class="period-selector">
+            <label for="periodSelect">Период:</label>
+            <select id="periodSelect" class="form-select w-auto d-inline-block">
+                <option value="1">Последний час</option>
+                <option value="6">Последние 6 часов</option>
+                <option value="24">Последние 24 часа</option>
+                <option value="0">Все данные</option>
+            </select>
+            <button class="btn btn-primary btn-sm ms-2" onclick="applyPeriod()">Применить</button>
+        </div>
+
+        <div class="row">
+            <div class="col-md-6 chart-container"><canvas id="mysqlActiveConnections"></canvas></div>
+            <div class="col-md-6 chart-container"><canvas id="mysqlQueriesPerSec"></canvas></div>
+        </div>
+        <div class="row">
+            <div class="col-md-6 chart-container"><canvas id="mysqlSlowQueries"></canvas></div>
+            <div class="col-md-6 chart-container"><canvas id="mysqlLocks"></canvas></div>
+        </div>
+
+        <div class="snapshot-nav">
+            <button class="btn btn-outline-info btn-sm" onclick="prevSnapshot()">◀ Пред.</button>
+            <select id="snapshotSelect" class="form-select form-select-sm" onchange="loadSelectedSnapshot()"></select>
+            <button class="btn btn-outline-info btn-sm" onclick="nextSnapshot()">След. ▶</button>
+            <span id="snapshotTimeLabel" class="text-muted small"></span>
+        </div>
+
+        <div class="row">
+            <div class="col-md-12">
+                <h4>Top Queries <span class="small text-muted" id="snapshotInfo1"></span></h4>
+                <div class="dynamic-table-container">
+                    <table class="table table-sm" id="mysqlTopQueries">
+                        <thead><tr><th>Database</th><th>Query</th><th>Executions</th><th>Total Time (ms)</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="row">
+            <div class="col-md-6">
+                <h4>Databases Size <span class="small text-muted" id="snapshotInfo2"></span></h4>
+                <div class="dynamic-table-container">
+                    <table class="table table-sm" id="mysqlDatabases">
+                        <thead><tr><th>Database</th><th>Size (MB)</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="col-md-6">
+                <h4>InnoDB Rows <span class="small text-muted" id="snapshotInfo3"></span></h4>
+                <div class="dynamic-table-container">
+                    <table class="table table-sm" id="mysqlInnodbRows">
+                        <thead><tr><th>Type</th><th>Count</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        {% with analytics_service='mysql' %}
+        {% include 'service_analytics_embed.html' %}
+        {% endwith %}
+        <a href="/server/{{ host }}" class="btn btn-primary mt-3">Назад к серверу</a>
+    </div>
+
+    <script>
+        const host = '{{ host }}';
+        const SNAPSHOT_TYPES = ['top_queries', 'databases', 'innodb_rows'];
+        const SNAPSHOT_TABLES = ['mysqlTopQueries', 'mysqlDatabases', 'mysqlInnodbRows'];
+        const SNAPSHOT_COLUMNS = [
+            ['db', 'query', 'count', 'total_time_ms'],
+            ['name', 'size_mb'],
+            ['Type', 'Count']
+        ];
+        const SNAPSHOT_INFO = ['snapshotInfo1', 'snapshotInfo2', 'snapshotInfo3'];
+
+        let snapshotTimestamps = [];
+        let currentSnapshotIdx = -1;
+
+        function getTimeRange(hours) {
+            const end = new Date();
+            let start = (hours === 0) ? new Date(0) : new Date(end.getTime() - hours * 3600000);
+            return { start: start.toISOString(), end: end.toISOString() };
+        }
+        function getPeriodFromUrl() {
+            const p = new URLSearchParams(window.location.search).get('period');
+            return p ? parseInt(p) : 1;
+        }
+        let currentPeriod = getPeriodFromUrl();
+        document.getElementById('periodSelect').value = currentPeriod;
+
+        async function loadChart(service, metric, canvasId, label, color) {
+            try {
+                const range = getTimeRange(currentPeriod);
+                const resp = await fetch(`/api/metrics/${host}/${service}/${metric}?start=${range.start}&end=${range.end}`);
+                const data = await resp.json();
+                const ctx = document.getElementById(canvasId);
+                if (data.length === 0) {
+                    ctx.parentNode.innerHTML = `<p class="text-muted text-center">Нет данных за период (${label})</p>`;
+                    return;
+                }
+                new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: data.map(d => new Date(d.time).toLocaleTimeString()),
+                        datasets: [{ label: label, data: data.map(d => d.metric_value), borderColor: color, fill: false }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: false }
+                });
+            } catch (e) { console.error(e); }
+        }
+
+        async function loadSnapshotTimestamps() {
+            try {
+                const range = getTimeRange(currentPeriod);
+                const allTimestamps = new Set();
+                for (const stype of SNAPSHOT_TYPES) {
+                    try {
+                        const resp = await fetch(`/api/snapshots/timeline/${host}/mysql/${stype}?start=${range.start}&end=${range.end}&limit=50`);
+                        const data = await resp.json();
+                        (data.timestamps || []).forEach(ts => allTimestamps.add(ts));
+                    } catch(e) {}
+                }
+                snapshotTimestamps = Array.from(allTimestamps).sort().reverse();
+                
+                const select = document.getElementById('snapshotSelect');
+                select.innerHTML = '';
+                
+                if (snapshotTimestamps.length === 0) {
+                    select.innerHTML = '<option>Нет снимков за период</option>';
+                    return;
+                }
+                
+                snapshotTimestamps.forEach((ts, idx) => {
+                    const opt = document.createElement('option');
+                    opt.value = idx;
+                    opt.textContent = new Date(ts).toLocaleString();
+                    select.appendChild(opt);
+                });
+                
+                currentSnapshotIdx = 0;
+                select.selectedIndex = 0;
+                loadSelectedSnapshot();
+            } catch (e) { console.error('Timeline error:', e); }
+        }
+
+        function prevSnapshot() {
+            if (currentSnapshotIdx > 0) {
+                currentSnapshotIdx--;
+                document.getElementById('snapshotSelect').selectedIndex = currentSnapshotIdx;
+                loadSelectedSnapshot();
+            }
+        }
+
+        function nextSnapshot() {
+            if (currentSnapshotIdx < snapshotTimestamps.length - 1) {
+                currentSnapshotIdx++;
+                document.getElementById('snapshotSelect').selectedIndex = currentSnapshotIdx;
+                loadSelectedSnapshot();
+            }
+        }
+
+        function loadSelectedSnapshot() {
+            const select = document.getElementById('snapshotSelect');
+            currentSnapshotIdx = parseInt(select.value);
+            
+            if (isNaN(currentSnapshotIdx) || !snapshotTimestamps[currentSnapshotIdx]) {
+                SNAPSHOT_TABLES.forEach(tid => {
+                    const tbody = document.getElementById(tid).querySelector('tbody');
+                    if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted">Нет данных</td></tr>';
+                });
+                return;
+            }
+
+            const ts = snapshotTimestamps[currentSnapshotIdx];
+            document.getElementById('snapshotTimeLabel').textContent = `📅 ${new Date(ts).toLocaleString()}`;
+            
+            SNAPSHOT_TYPES.forEach((stype, idx) => {
+                loadSingleSnapshot('mysql', stype, SNAPSHOT_TABLES[idx], SNAPSHOT_COLUMNS[idx], SNAPSHOT_INFO[idx], ts);
+            });
+        }
+
+        async function loadSingleSnapshot(service, snapshotType, tableId, columns, infoId, exactTime) {
+            try {
+                const url = `/api/snapshots/${host}/${service}/${snapshotType}?at=${encodeURIComponent(exactTime)}`;
+                const resp = await fetch(url);
+                const result = await resp.json();
+                
+                let data = (result && !result.error) ? result : null;
+                
+                const tbody = document.getElementById(tableId).querySelector('tbody');
+                tbody.innerHTML = '';
+                
+                if (!data || !data.data) {
+                    tbody.innerHTML = `<tr><td colspan="${columns.length}" class="text-center text-muted">Нет данных на ${new Date(exactTime).toLocaleString()}</td></tr>`;
+                    return;
+                }
+                
+                let items = data.data;
+                if (items && typeof items === 'object' && !Array.isArray(items)) {
+                    items = Object.entries(items).map(([k, v]) => {
+                        let o = {}; o[columns[0]] = k; o[columns[1]] = v; return o;
+                    });
+                }
+                items.forEach(item => {
+                    const tr = document.createElement('tr');
+                    columns.forEach(col => {
+                        const td = document.createElement('td');
+                        td.textContent = item[col] !== undefined ? item[col] : '';
+                        tr.appendChild(td);
+                    });
+                    tbody.appendChild(tr);
+                });
+
+                const infoEl = document.getElementById(infoId);
+                if (infoEl) infoEl.textContent = `(${new Date(data.time).toLocaleString()})`;
+            } catch (e) { console.error(e); }
+        }
+
+        function applyPeriod() {
+            const url = new URL(window.location);
+            url.searchParams.set('period', document.getElementById('periodSelect').value);
+            window.location.href = url.toString();
+        }
+
+        async function loadAllData() {
+            loadChart('mysql', 'mysql_active_connections', 'mysqlActiveConnections', 'Active Connections', '#00ff88');
+            loadChart('mysql', 'mysql_queries_total', 'mysqlQueriesPerSec', 'Total Queries', '#00ccff');
+            loadChart('mysql', 'mysql_slow_queries_total', 'mysqlSlowQueries', 'Slow Queries', '#ffcc00');
+            loadChart('mysql', 'mysql_locks', 'mysqlLocks', 'Locks', '#ff4444');
+            loadSnapshotTimestamps();
+        }
+        loadAllData();
+        window.addEventListener('dataUpdateReceived', () => {
+            console.log("New data detected! Refreshing MySQL...");
+            loadAllData();
+            if (window.refreshAnalytics) window.refreshAnalytics();
+        });
+    </script>
+</body>
+</html>

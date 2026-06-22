@@ -1,0 +1,253 @@
+{# Встраиваемая аналитика: analytics_service + host в контексте #}
+<div class="card mt-4 mb-4 border-primary svc-analytics-embed-root"
+     data-analytics-host="{{ host }}"
+     data-analytics-service="{{ analytics_service }}">
+  <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <strong>Аналитика</strong>
+    <a href="/server/{{ host }}/analytics" class="btn btn-sm btn-outline-primary">Вся аналитика</a>
+  </div>
+  <div class="card-body">
+    <p class="text-muted small mb-0 svc-analytics-placeholder">Загрузка аналитики…</p>
+    <div class="svc-analytics-content" style="display:none"></div>
+  </div>
+</div>
+<script>
+(function () {
+  function formatTrend(slope, metricName) {
+    if (slope == null) return '';
+    const criticalKeywords = ['cpu', 'memory', 'swap', 'disk', 'connection', 'client', 'load', 'error', 'slow', 'dead', 'lock', 'latency'];
+    const isCritical = criticalKeywords.some(keyword => metricName.toLowerCase().includes(keyword));
+    const isPositive = slope > 0;
+    const absSlope = Math.abs(slope).toFixed(2);
+    let html = '';
+    let alertHtml = '';
+
+    if (isPositive) {
+      html = `<span style="color:#dc3545; font-weight:bold;">↑ Рост +${absSlope}/сут</span>`;
+      if (isCritical && slope > 5) {
+        alertHtml = `<div class="alert alert-warning alert-sm p-1 mt-1 mb-0" role="alert" style="font-size:0.7rem;">
+                       <i class="fas fa-exclamation-triangle"></i> <strong>Внимание!</strong> Критический рост метрики ${metricName} (${absSlope} ед./сут). Рекомендуется анализ.
+                     </div>`;
+      } else if (isCritical && slope > 2) {
+        alertHtml = `<div class="alert alert-info alert-sm p-1 mt-1 mb-0" role="alert" style="font-size:0.7rem;">
+                       <i class="fas fa-info-circle"></i> Заметный рост метрики ${metricName} (${absSlope} ед./сут).
+                     </div>`;
+      }
+    } else {
+      html = `<span style="color:#28a745; font-weight:bold;">↓ Снижение ${absSlope}/сут</span>`;
+      if (!isCritical && slope < -5) {
+        alertHtml = `<div class="alert alert-warning alert-sm p-1 mt-1 mb-0" role="alert" style="font-size:0.7rem;">
+                       <i class="fas fa-exclamation-triangle"></i> Быстрое снижение (${absSlope} ед./сут), возможно, аномалия.
+                     </div>`;
+      }
+    }
+    return { trendHtml: html, alertHtml: alertHtml };
+  }
+
+  document.querySelectorAll('.svc-analytics-embed-root').forEach(function (root) {
+    var host = root.getAttribute('data-analytics-host');
+    var service = root.getAttribute('data-analytics-service');
+    var ph = root.querySelector('.svc-analytics-placeholder');
+    var cont = root.querySelector('.svc-analytics-content');
+    if (!host || !service || !cont) return;
+
+    function fmt(iso) {
+      if (!iso) return '—';
+      try { return new Date(iso).toLocaleString('ru-RU', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+      catch (e) { return iso; }
+    }
+
+    function esc(s) {
+      if (s == null) return '';
+      var d = document.createElement('div');
+      d.textContent = s;
+      return d.innerHTML;
+    }
+
+    function fail(msg) {
+      if (ph) {
+        ph.style.display = 'block';
+        ph.textContent = msg;
+        ph.classList.remove('text-muted');
+        ph.classList.add('text-danger');
+      }
+      cont.style.display = 'none';
+    }
+
+    var currentPeriod = (function() {
+      var urlParams = new URLSearchParams(window.location.search);
+      var p = urlParams.get('period');
+      return p ? parseInt(p) : 1;
+    })();
+
+    function getTimeRange(hours) {
+      var end = new Date();
+      var start;
+      if (hours === 0) {
+        start = new Date(0);
+      } else {
+        start = new Date(end.getTime() - hours * 3600000);
+      }
+      return {
+        start: start.toISOString(),
+        end: end.toISOString()
+      };
+    }
+
+    var range = getTimeRange(currentPeriod);
+    var queryParams = '?window_hours_slo=' + currentPeriod + '&incident_window_minutes=' + (currentPeriod * 60);
+
+    window.refreshAnalytics = function() {
+      var urlParams = new URLSearchParams(window.location.search);
+      var p = urlParams.get('period');
+      var period = p ? parseInt(p) : 1;
+      var win_mins = (period === 0) ? 10080 : (period * 60);
+      var qp = '?window_hours_slo=' + (period || 24) + '&incident_window_minutes=' + win_mins;
+
+      fetch('/api/analytics/service/' + encodeURIComponent(host) + '/' + encodeURIComponent(service) + qp)
+      .then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(r.status + (t ? ': ' + t.slice(0, 120) : '')); });
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data || typeof data !== 'object') {
+          fail('Некорректный ответ сервера.');
+          return;
+        }
+        if (ph) ph.style.display = 'none';
+        cont.style.display = 'block';
+        var parts = [];
+
+        if (data.slo) {
+          var s = data.slo;
+          var ok = s.status === 'ok';
+          parts.push('<div class="card mb-3 border-0 shadow-sm" style="background: #f8f9fa; border-radius: 12px;">'
+            + '<div class="card-body p-3">'
+            +   '<div class="d-flex justify-content-between align-items-center mb-3">'
+            +     '<h6 class="mb-0 fw-bold">' + esc(host) + '</h6>'
+            +     '<span class="badge ' + (ok ? 'bg-success' : 'bg-danger') + ' p-2">' + (ok ? '✓ SLO выполнен' : 'X SLO нарушен') + '</span>'
+            +   '</div>'
+            +   '<div class="row text-center g-2">'
+            +     '<div class="col-4">'
+            +       '<div class="h4 mb-0 fw-bold ' + (ok ? 'text-success' : 'text-danger') + '">' + esc(String(s.sli.toFixed(3))) + '%</div>'
+            +       '<div class="small text-muted">SLI</div>'
+            +     '</div>'
+            +     '<div class="col-4">'
+            +       '<div class="h4 mb-0 fw-bold">' + esc(String(s.slo_target)) + '%</div>'
+            +       '<div class="small text-muted">SLO цель</div>'
+            +     '</div>'
+            +     '<div class="col-4">'
+            +       '<div class="h4 mb-0 fw-bold">' + esc(String(s.error_budget_remaining_pct)) + '%</div>'
+            +       '<div class="small text-muted">Бюджет остаток</div>'
+            +     '</div>'
+            +   '</div>'
+            +   '<div class="mt-3">'
+            +     '<div class="d-flex justify-content-between small mb-1">'
+            +       '<span>Error Budget</span>'
+            +       '<span>' + esc(String(s.error_budget_consumed_pct)) + '% использовано</span>'
+            +     '</div>'
+            +     '<div class="progress" style="height: 8px;">'
+            +       '<div class="progress-bar ' + (s.error_budget_consumed_pct > 90 ? 'bg-danger' : 'bg-primary') + '" role="progressbar" style="width: ' + s.error_budget_consumed_pct + '%"></div>'
+            +     '</div>'
+            +   '</div>'
+            +   '<hr class="my-3">'
+            +   '<div class="row small text-muted">'
+            +     '<div class="col-6">Всего запросов: <strong>' + esc(String(s.total_requests.toLocaleString())) + '</strong></div>'
+            +     '<div class="col-6 text-end">Ошибок: <strong>' + esc(String(s.total_errors)) + '</strong></div>'
+            +     '<div class="col-6">Допустимо ошибок: <strong>' + esc(String(s.allowed_errors)) + '</strong></div>'
+            +     '<div class="col-6 text-end">Окно: <strong>' + esc(String(s.window_hours)) + 'ч</strong></div>'
+            +   '</div>'
+            + '</div></div>');
+        }
+
+        if (data.forecasts && Object.keys(data.forecasts).length) {
+          parts.push('<h6 class="mt-3 mb-3">Прогнозы по всем метрикам</h6><div class="row g-3">');
+          Object.keys(data.forecasts).forEach(function (k) {
+            var fc = data.forecasts[k];
+            if (!fc || !fc.forecast) return;
+            var canvasId = 'chart-' + Math.random().toString(36).substr(2, 9);
+            var slope = fc.slope_per_day;
+            var trend = formatTrend(slope, k);
+            var trendClass = slope > 0 ? 'text-danger' : 'text-success';
+            var trendIcon = slope > 0 ? '↑' : '↓';
+            
+            parts.push('<div class="col-md-6 col-lg-4"><div class="card h-100 bg-light border-0 shadow-sm"><div class="card-body p-2">'
+              + '<div class="d-flex justify-content-between small mb-1"><strong>' + esc(k) + '</strong>'
+              + '<span class="' + trendClass + '">' + trendIcon + ' ' + Math.abs(slope).toFixed(2) + '/сут</span></div>'
+              + '<div style="height: 120px; position: relative;"><canvas id="' + canvasId + '"></canvas></div>'
+              + '<div class="text-center mt-1" style="font-size:10px; color:#999">R²=' + esc(String(fc.r2)) + '</div>'
+              + '<div class="mt-1 small">' + trend.trendHtml + '</div>'
+              + (trend.alertHtml ? '<div class="mt-1">' + trend.alertHtml + '</div>' : '')
+              + '</div></div></div>');
+            
+            setTimeout(function() {
+              var ctx = document.getElementById(canvasId);
+              if (!ctx) return;
+              var labels = (fc.history || []).map(function(p){ return fmt(p.time); })
+                           .concat(fc.forecast.map(function(p){ return fmt(p.date); }));
+              var histData = (fc.history || []).map(function(p){ return p.value; });
+              var foreData = new Array(histData.length - 1).fill(null)
+                             .concat([histData[histData.length - 1]])
+                             .concat(fc.forecast.map(function(p){ return p.value; }));
+              
+              new Chart(ctx, {
+                type: 'line',
+                data: {
+                  labels: labels,
+                  datasets: [
+                    { label: 'История', data: histData, borderColor: '#007bff', borderWidth: 2, pointRadius: 0, fill: false },
+                    { label: 'Прогноз', data: foreData, borderColor: '#ff4466', borderWidth: 2, borderDash: [5, 5], pointRadius: 0, fill: false }
+                  ]
+                },
+                options: {
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  plugins: { legend: { display: false } },
+                  scales: { x: { display: false }, y: { ticks: { font: { size: 8 } } } }
+                }
+              });
+            }, 100);
+          });
+          parts.push('</div>');
+        }
+
+        if (data.incidents && data.incidents.length) {
+          parts.push('<h6 class="text-warning">Инциденты за период</h6>');
+          data.incidents.forEach(function (inc) {
+            var isAlert = inc.source === 'alert_db';
+            var color = inc.severity === 'critical' ? 'danger' : 'warning';
+            parts.push('<div class="border-start border-' + color + ' border-4 rounded p-2 mb-2 bg-white shadow-sm">'
+              + '<div class="d-flex justify-content-between align-items-start">'
+              + '<div>'
+              + '<strong>' + fmt(inc.start) + '</strong> '
+              + '<span class="badge bg-' + color + ' ms-1">' + esc(inc.severity || 'warning') + '</span> '
+              + (inc.service ? '<span class="badge bg-outline-secondary text-dark border ms-1">' + esc(inc.service) + '</span>' : '')
+              + '</div>'
+              + (inc.duration_min ? '<small class="text-muted">' + esc(String(inc.duration_min)) + ' мин</small>' : '')
+              + '</div>'
+              + '<div class="mt-1 small">' + esc(inc.message || ('Инцидент по метрике ' + inc.metric)) + '</div>'
+              + (inc.peak_value ? '<div class="mt-1"><code class="small">Пик: ' + esc(String(inc.peak_value)) + '</code></div>' : '')
+              + '</div>');
+          });
+        } else {
+          parts.push('<p class="small text-success mb-2">Активных инцидентов по ключевым метрикам не обнаружено.</p>');
+        }
+
+        if (data.alerts && data.alerts.length) {
+          parts.push('<h6 class="mt-3">Последние алерты</h6><table class="table table-sm table-bordered mb-0"><thead><tr><th>Время</th><th>Уровень</th><th>Сообщение</th></tr></thead><tbody>');
+          data.alerts.forEach(function (a) {
+            parts.push('<tr><td class="text-nowrap small">' + fmt(a.time) + '</td><td class="small">' + esc(a.level) + '</td><td class="small">' + esc(a.message) + '</td></tr>');
+          });
+          parts.push('</tbody></table>');
+        }
+
+        cont.innerHTML = parts.join('');
+      })
+      .catch(function (e) {
+        fail('Не удалось загрузить аналитику: ' + (e && e.message ? e.message : String(e)));
+      });
+    };
+    window.refreshAnalytics();
+  });
+})();
+</script>

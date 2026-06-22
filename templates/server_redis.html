@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>{{ host }} - Redis</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        .chart-container { margin-bottom: 30px; }
+        .period-selector { margin-bottom: 20px; }
+        .dynamic-table-container {
+            background: rgba(10, 20, 35, 0.7);
+            border-radius: 16px;
+            padding: 15px;
+            border: 1px solid rgba(0, 200, 255, 0.2);
+            margin-bottom: 20px;
+        }
+        .table { color: #e0e0e0; }
+        .table thead th { border-bottom: 2px solid rgba(0, 200, 255, 0.3); color: #aaf0ff; }
+        .table td { border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+        .snapshot-nav {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+        .snapshot-nav select { flex: 1; }
+        .snapshot-nav .btn { white-space: nowrap; }
+    </style>
+</head>
+<body>
+    <div class="container mt-4">
+        <h1>{{ host }} - Redis</h1>
+
+        <div class="period-selector">
+            <label for="periodSelect">Период:</label>
+            <select id="periodSelect" class="form-select w-auto d-inline-block">
+                <option value="1">Последний час</option>
+                <option value="6">Последние 6 часов</option>
+                <option value="24">Последние 24 часа</option>
+                <option value="0">Все данные</option>
+            </select>
+            <button class="btn btn-primary btn-sm ms-2" onclick="applyPeriod()">Применить</button>
+        </div>
+
+        <div class="row">
+            <div class="col-md-6 chart-container"><canvas id="redisConnectedClients"></canvas></div>
+            <div class="col-md-6 chart-container"><canvas id="redisUsedMemory"></canvas></div>
+        </div>
+        <div class="row">
+            <div class="col-md-6 chart-container"><canvas id="redisCommandsProcessed"></canvas></div>
+            <div class="col-md-6 chart-container"><canvas id="redisHitRatio"></canvas></div>
+        </div>
+
+        <div class="snapshot-nav">
+            <button class="btn btn-outline-info btn-sm" onclick="prevSnapshot()">◀ Пред.</button>
+            <select id="snapshotSelect" class="form-select form-select-sm" onchange="loadSelectedSnapshot()"></select>
+            <button class="btn btn-outline-info btn-sm" onclick="nextSnapshot()">След. ▶</button>
+            <span id="snapshotTimeLabel" class="text-muted small"></span>
+        </div>
+
+        <div class="row">
+            <div class="col-md-12">
+                <h4>Keyspace (DB Stats) <span class="small text-muted" id="snapshotInfo1"></span></h4>
+                <div class="dynamic-table-container">
+                    <table class="table table-sm" id="redisKeyspace">
+                        <thead><tr><th>DB</th><th>Keys</th><th>Expires</th><th>Avg TTL</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        {% with analytics_service='redis' %}
+        {% include 'service_analytics_embed.html' %}
+        {% endwith %}
+        <a href="/server/{{ host }}" class="btn btn-primary mt-3">Назад к серверу</a>
+    </div>
+
+    <script>
+        const host = '{{ host }}';
+        let charts = {};
+
+        function getTimeRange(hours) {
+            const end = new Date();
+            let start = (hours === 0) ? new Date(0) : new Date(end.getTime() - hours * 3600000);
+            return { start: start.toISOString(), end: end.toISOString() };
+        }
+
+        function getPeriodFromUrl() {
+            const p = new URLSearchParams(window.location.search).get('period');
+            return p ? parseInt(p) : 1;
+        }
+        let currentPeriod = getPeriodFromUrl();
+        document.getElementById('periodSelect').value = currentPeriod;
+
+        async function loadChart(metric, canvasId, label, color) {
+            try {
+                const range = getTimeRange(currentPeriod);
+                const resp = await fetch(`/api/metrics/${host}/redis/${metric}?start=${range.start}&end=${range.end}`);
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const data = await resp.json();
+                const ctx = document.getElementById(canvasId);
+                if (!ctx) return;
+                if (data.length === 0) {
+                    ctx.parentNode.innerHTML = `<p class="text-muted text-center">Нет данных за период (${label})</p>`;
+                    return;
+                }
+                if (charts[canvasId]) charts[canvasId].destroy();
+                charts[canvasId] = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: data.map(d => new Date(d.time).toLocaleTimeString()),
+                        datasets: [{ label: label, data: data.map(d => d.metric_value), borderColor: color, fill: false }]
+                    },
+                    options: { responsive: true, maintainAspectRatio: false }
+                });
+            } catch (e) { console.error(`loadChart ${metric} error:`, e); }
+        }
+
+        function applyPeriod() {
+            const url = new URL(window.location);
+            url.searchParams.set('period', document.getElementById('periodSelect').value);
+            window.location.href = url.toString();
+        }
+
+        let snapshotTimestamps = [];
+        let currentSnapshotIdx = -1;
+
+        async function loadSnapshotTimestamps() {
+            try {
+                const range = getTimeRange(currentPeriod);
+                const resp = await fetch(`/api/snapshots/timeline/${host}/redis/keyspace?start=${range.start}&end=${range.end}&limit=50`);
+                const data = await resp.json();
+                let timestamps = data.timestamps || [];
+                if (timestamps.length === 0) {
+                    // Если за период нет снимков, попробуем за всё время
+                    const allResp = await fetch(`/api/snapshots/timeline/${host}/redis/keyspace?start=1970-01-01T00:00:00Z&end=2030-01-01T00:00:00Z&limit=50`);
+                    const allData = await allResp.json();
+                    timestamps = allData.timestamps || [];
+                }
+                snapshotTimestamps = timestamps.sort().reverse();
+                const select = document.getElementById('snapshotSelect');
+                select.innerHTML = '';
+                if (snapshotTimestamps.length === 0) {
+                    select.innerHTML = '<option>Нет снимков за период</option>';
+                    return;
+                }
+                snapshotTimestamps.forEach((ts, idx) => {
+                    const opt = document.createElement('option');
+                    opt.value = idx;
+                    opt.textContent = new Date(ts).toLocaleString();
+                    select.appendChild(opt);
+                });
+                currentSnapshotIdx = 0;
+                select.selectedIndex = 0;
+                loadSelectedSnapshot();
+            } catch (e) { console.error('Timeline error:', e); }
+        }
+
+        function prevSnapshot() {
+            if (currentSnapshotIdx > 0) {
+                currentSnapshotIdx--;
+                document.getElementById('snapshotSelect').selectedIndex = currentSnapshotIdx;
+                loadSelectedSnapshot();
+            }
+        }
+
+        function nextSnapshot() {
+            if (currentSnapshotIdx < snapshotTimestamps.length - 1) {
+                currentSnapshotIdx++;
+                document.getElementById('snapshotSelect').selectedIndex = currentSnapshotIdx;
+                loadSelectedSnapshot();
+            }
+        }
+
+        async function loadSelectedSnapshot() {
+            const select = document.getElementById('snapshotSelect');
+            currentSnapshotIdx = parseInt(select.value);
+            if (isNaN(currentSnapshotIdx) || !snapshotTimestamps[currentSnapshotIdx]) {
+                const tbody = document.querySelector('#redisKeyspace tbody');
+                if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted">Нет данных</td></tr>';
+                return;
+            }
+            const ts = snapshotTimestamps[currentSnapshotIdx];
+            document.getElementById('snapshotTimeLabel').textContent = `📅 ${new Date(ts).toLocaleString()}`;
+            await loadSingleSnapshot(ts);
+        }
+
+        async function loadSingleSnapshot(exactTime) {
+            try {
+                const url = `/api/snapshots/${host}/redis/keyspace?at=${encodeURIComponent(exactTime)}`;
+                const resp = await fetch(url);
+                const result = await resp.json();
+                if (result.error || !result.data) {
+                    throw new Error('No snapshot data');
+                }
+                const items = result.data;
+                const tbody = document.querySelector('#redisKeyspace tbody');
+                tbody.innerHTML = '';
+                if (items && typeof items === 'object' && !Array.isArray(items)) {
+                    for (const [db, stats] of Object.entries(items)) {
+                        const tr = document.createElement('tr');
+                        tr.innerHTML = `<td>${db}</td><td>${stats.keys || 0}</td><td>${stats.expires || 0}</td><td>${stats.avg_ttl || 0}</td>`;
+                        tbody.appendChild(tr);
+                    }
+                } else if (Array.isArray(items)) {
+                    items.forEach(item => {
+                        const tr = document.createElement('tr');
+                        tr.innerHTML = `<td>${item.db || ''}</td><td>${item.keys || 0}</td><td>${item.expires || 0}</td><td>${item.avg_ttl || 0}</td>`;
+                        tbody.appendChild(tr);
+                    });
+                }
+                const infoSpan = document.getElementById('snapshotInfo1');
+                if (infoSpan && result.time) infoSpan.textContent = `(${new Date(result.time).toLocaleString()})`;
+            } catch (e) {
+                console.error('loadSingleSnapshot error:', e);
+                const tbody = document.querySelector('#redisKeyspace tbody');
+                if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted">Ошибка загрузки</td></tr>';
+            }
+        }
+
+        async function loadAllData() {
+            await loadChart('connected_clients', 'redisConnectedClients', 'Connected Clients', '#00ff88');
+            await loadChart('used_memory', 'redisUsedMemory', 'Used Memory', '#00ccff');
+            await loadChart('total_commands_processed', 'redisCommandsProcessed', 'Commands', '#ffcc00');
+            await loadChart('hit_ratio', 'redisHitRatio', 'Hit Ratio %', '#ff4444');
+            await loadSnapshotTimestamps();
+        }
+
+        loadAllData();
+
+        window.addEventListener('dataUpdateReceived', () => {
+            console.log("Auto-refreshing Redis...");
+            loadAllData();
+            if (window.refreshAnalytics) window.refreshAnalytics();
+        });
+    </script>
+</body>
+</html>
